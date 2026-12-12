@@ -1,0 +1,58 @@
+# Publish a built userdata/root artifact as GitHub Release assets, split into
+# parts small enough for the 2 GiB per-asset limit.
+#
+# Why: Actions artifacts are served from *.blob.core.windows.net, which no
+# GitHub mirror proxies, and measured ~0.45 MiB/s from CN. Release assets are
+# served from github.com/.../releases/download/..., which gh-proxy.com does
+# proxy -- so the image becomes fetchable at mirror speed.
+#
+# Inputs: run_id of a finished macos-userdata run in THIS repository.
+# Output: release tag root-<run_id> with parts of <=1900 MiB plus a SHA256SUMS.
+name: Publish root image as release parts
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: macos-userdata run id whose root artifact to publish
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download the run's artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$RID" -R "$GITHUB_REPOSITORY" -D arts -p '*' || true
+          ls -la arts || true
+          find arts -type f -size +100M -printf '%s %p\n' | sort -rn | head
+      - name: Split into parts
+        run: |
+          set -euo pipefail
+          mkdir -p parts
+          shopt -s globstar nullglob
+          n=0
+          for f in arts/**/*; do
+            [ -f "$f" ] || continue
+            sz=$(stat -c%s "$f")
+            [ "$sz" -lt 104857600 ] && continue     # only the big root images
+            base=$(basename "$f")
+            split -b 1900M -d -a 2 "$f" "parts/${base}.part"
+            n=$((n+1))
+          done
+          [ "$n" -gt 0 ] || { echo 'no large artifact found'; exit 1; }
+          cd parts && sha256sum ./* > SHA256SUMS && ls -la
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: root-${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes "root image parts for run ${{ inputs.run_id }}"
+          gh release upload "$TAG" parts/* -R "$GITHUB_REPOSITORY" --clobber
