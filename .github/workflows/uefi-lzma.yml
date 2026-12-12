@@ -55,7 +55,7 @@ jobs:
       - name: Build LZMA-capable firmware and verify nested modules
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 tools/ci_firmware.py build --lzma
+        run: python3 tools/ci_firmware.py build --lzma --ufs
       - name: Collect firmware evidence
         if: always()
         run: python3 tools/ci_firmware.py collect
